@@ -1,47 +1,52 @@
 package com.hossain.scenex.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hossain.scenex.root.HardwareController
 
 @Composable
-fun ModeSelectScreen(
-    lang: AppLang,
-    rootAvailable: Boolean,
-    onSelectMode: (Boolean) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+fun ModeSelectScreen(hasRoot: Boolean) {
+    var activeProfile by remember { mutableStateOf("Balanced") }
+    var lastStatus by remember { mutableStateOf("Select a performance profile to apply.") }
+    val profiles = listOf(
+        Triple("Powersave", "Lower clocks & thermal cap for longer battery life", "powersave"),
+        Triple("Balanced", "Adaptive scheduling for daily smooth usage", "schedutil"),
+        Triple("Performance", "Higher frequency floor for heavy workloads", "performance")
+    )
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, SceneAccent.copy(alpha = 0.3f)),
+        colors = CardDefaults.cardColors(containerColor = SceneCard)
     ) {
-        Text(text = "SceneX", style = MaterialTheme.typography.headlineMedium)
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(text = Strings.selectModeTitle(lang), style = MaterialTheme.typography.titleMedium)
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Button(
-            onClick = { onSelectMode(true) },
-            modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) {
-            Text(
-                text = if (rootAvailable) Strings.rootModeTitle(lang)
-                else "${Strings.rootModeTitle(lang)} (Check SU)"
-            )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        OutlinedButton(
-            onClick = { onSelectMode(false) },
-            modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) {
-            Text(text = Strings.basicModeTitle(lang))
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("PERFORMANCE PROFILES", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SceneTextPrimary)
+            Text(if (hasRoot) "Root shell ready for sysfs control." else "Root not granted: preview mode active.", style = MaterialTheme.typography.bodySmall, color = if (hasRoot) SceneAccentGreen else SceneAccentWarn)
+            profiles.forEach { (title, desc, gov) ->
+                val selected = activeProfile == title
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) SceneAccent.copy(alpha = 0.14f) else SceneSurface,
+                    border = BorderStroke(1.dp, if (selected) SceneAccent else SceneTextMuted.copy(alpha = 0.2f)),
+                    onClick = {
+                        activeProfile = title
+                        lastStatus = if (hasRoot) HardwareController.applyGovernor(gov) else "Selected $title ($gov) — grant root to write sysfs."
+                    }
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = if (selected) SceneAccent else SceneTextPrimary)
+                        Text(desc, style = MaterialTheme.typography.bodySmall, color = SceneTextMuted)
+                    }
+                }
+            }
+            Text(lastStatus, style = MaterialTheme.typography.bodySmall, color = SceneTextPrimary)
         }
     }
 }
