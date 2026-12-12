@@ -18,8 +18,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hossain.scenex.root.ScenePrefs
 import com.hossain.scenex.root.SystemProbe
 import com.hossain.scenex.root.TelemetrySnapshot
+import com.hossain.scenex.service.SceneMonitorService
 import com.hossain.scenex.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -34,23 +36,33 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        setContent { SceneXTheme { SceneXApp() } }
+        val prefs = ScenePrefs(this)
+        if (prefs.isNotifEnabled()) {
+            SceneMonitorService.start(this, prefs.getGlobalMode())
+        }
+        setContent { SceneXTheme { SceneXApp(prefs) } }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SceneXApp() {
+fun SceneXApp(prefs: ScenePrefs) {
     val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
-    var globalMode by remember { mutableStateOf("Basic") }
-    var notifBarEnabled by remember { mutableStateOf(false) }
+    var globalMode by remember { mutableStateOf(prefs.getGlobalMode()) }
+    var notifBarEnabled by remember { mutableStateOf(prefs.isNotifEnabled()) }
+    var overridesCount by remember { mutableIntStateOf(prefs.getAllOverrides().size) }
     var metrics by remember { mutableStateOf(TelemetrySnapshot()) }
 
-    LaunchedEffect(globalMode) {
+    LaunchedEffect(globalMode, overridesCount) {
         while (true) {
             val snap: TelemetrySnapshot = withContext(Dispatchers.IO) {
-                SystemProbe.readSnapshot(context, globalMode)
+                val fg = SystemProbe.getForegroundPackage(context)
+                val effectiveMode = prefs.getAppMode(fg) ?: globalMode
+                if (SystemProbe.checkRoot()) {
+                    SystemProbe.applyGovernor(effectiveMode, force = false)
+                }
+                SystemProbe.readSnapshot(context, effectiveMode, fg)
             }
             metrics = snap
             delay(500L)
@@ -73,27 +85,25 @@ fun SceneXApp() {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (selectedTab) {
-                0 -> DashboardScreen(metrics = metrics)
+                0 -> DashboardScreen(metrics = metrics, savedOverridesCount = overridesCount)
                 1 -> AppRulesScreen(
                     hasRoot = metrics.rootGranted,
+                    prefs = prefs,
                     globalMode = globalMode,
                     onGlobalModeChange = { nextMode -> globalMode = nextMode },
                     notifBarEnabled = notifBarEnabled,
-                    onNotifBarToggle = { enabled -> notifBarEnabled = enabled }
+                    onNotifBarToggle = { enabled -> notifBarEnabled = enabled },
+                    onOverridesChanged = { cnt -> overridesCount = cnt }
                 )
                 2 -> Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     border = BorderStroke(1.dp, SceneAccent.copy(alpha = 0.25f)),
                     colors = CardDefaults.cardColors(containerColor = SceneCard)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("SceneX-RootManager", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = SceneAccent)
-                        Text(
-                            text = "Developer: MD Hossain Howlader\nMade in Bangladesh\nPer-app profiles, auto sysfs probe & live notification bar",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SceneTextPrimary
-                        )
+                        Text("Developer: MD Hossain Howlader\nMade in Bangladesh\nPersistent per-app profiles, auto foreground mode & live status bar", style = MaterialTheme.typography.bodyMedium, color = SceneTextPrimary)
                     }
                 }
             }

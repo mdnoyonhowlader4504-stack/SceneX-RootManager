@@ -15,10 +15,13 @@ data class TelemetrySnapshot(
     val currentMa: String = "--",
     val fpsText: String = "--",
     val activeGovernor: String = "Basic",
+    val foregroundPkg: String = "Home / System",
     val rawLog: String = "Initializing..."
 )
 
 object SystemProbe {
+    private var lastAppliedMode: String? = null
+
     private fun readNode(path: String): String? {
         return try {
             val f = File(path)
@@ -55,7 +58,41 @@ object SystemProbe {
         }
     }
 
-    fun applyGovernor(mode: String): String {
+    fun getForegroundPackage(context: Context): String {
+        val fromRoot = try {
+            val cmd = "dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|mResumedActivity' | head -n 1"
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            val line = p.inputStream.bufferedReader().readText().trim()
+            p.waitFor()
+            val match = Regex("([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+)/").find(line)
+            match?.groupValues?.get(1)
+        } catch (_: Exception) {
+            null
+        }
+        if (!fromRoot.isNullOrBlank()) return fromRoot
+
+        return try {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+            val now = System.currentTimeMillis()
+            val events = usm?.queryEvents(now - 5000L, now)
+            var lastPkg: String? = null
+            val ev = android.app.usage.UsageEvents.Event()
+            while (events != null && events.hasNextEvent()) {
+                events.getNextEvent(ev)
+                if (ev.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED) {
+                    lastPkg = ev.packageName
+                }
+            }
+            lastPkg ?: context.packageName
+        } catch (_: Exception) {
+            context.packageName
+        }
+    }
+
+    fun applyGovernor(mode: String, force: Boolean = false): String {
+        if (!force && lastAppliedMode == mode) {
+            return "Active $mode"
+        }
         val gov = when (mode.lowercase()) {
             "powersave" -> "powersave"
             "performance" -> "performance"
@@ -70,13 +107,14 @@ object SystemProbe {
         return try {
             val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", script))
             val exit = proc.waitFor()
+            lastAppliedMode = mode
             if (exit == 0) "Applied $mode ($gov)" else "Requested $mode ($gov)"
         } catch (_: Exception) {
             "Failed to write governor"
         }
     }
 
-    fun readSnapshot(context: Context, currentMode: String): TelemetrySnapshot {
+    fun readSnapshot(context: Context, currentMode: String, fgPkg: String = "System"): TelemetrySnapshot {
         val rootOk = checkRoot()
         val p0 = readNode("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")
             ?: if (rootOk) readAsRoot("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq") else null
@@ -141,11 +179,12 @@ object SystemProbe {
         val currMa = currRaw?.toLongOrNull()?.let { abs(it / 1000L).toString() } ?: "--"
         val battText = capRaw?.let { it + "%" } ?: "--"
 
-        val logText = "p0 : " + (p0 ?: "N/A") + "\n" +
-            "pBig : " + (pBig ?: "N/A") + "\n" +
-            "temp : " + (tempRaw ?: "N/A") + "\n" +
+        val logText = "fg  : " + fgPkg + "\n" +
+            "p0  : " + (p0 ?: "N/A") + "\n" +
+            "pBig: " + (pBig ?: "N/A") + "\n" +
+            "temp: " + (tempRaw ?: "N/A") + "\n" +
             "cap : " + (capRaw ?: "N/A") + "\n" +
-            "curr : " + (currRaw ?: "N/A") + "\n" +
+            "curr: " + (currRaw ?: "N/A") + "\n" +
             "fps : " + (fpsVal ?: "N/A")
 
         return TelemetrySnapshot(
@@ -157,6 +196,7 @@ object SystemProbe {
             currentMa = currMa,
             fpsText = fpsVal ?: "--",
             activeGovernor = currentMode,
+            foregroundPkg = fgPkg,
             rawLog = logText
         )
     }

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.hossain.scenex.root.ScenePrefs
 import com.hossain.scenex.root.SystemProbe
 import kotlinx.coroutines.*
 
@@ -17,33 +18,55 @@ class SceneMonitorService : Service() {
     private var job: Job? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val prefs = ScenePrefs(applicationContext)
         if (intent?.action == ACTION_STOP) {
+            prefs.setNotifEnabled(false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
+        prefs.setNotifEnabled(true)
         val channelId = "scenex_live_bar"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val ch = NotificationChannel(channelId, "SceneX Live Status Bar", NotificationManager.IMPORTANCE_LOW)
+            val ch = NotificationChannel(
+                channelId,
+                "SceneX Live Status Bar",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            ch.setShowBadge(false)
             nm.createNotificationChannel(ch)
         }
 
-        val mode = intent?.getStringExtra(EXTRA_MODE) ?: "Balanced"
-        startForeground(NOTIF_ID, buildNotification(channelId, "Starting live monitor...", mode))
+        val initialMode = intent?.getStringExtra(EXTRA_MODE) ?: prefs.getGlobalMode()
+        startForeground(NOTIF_ID, buildNotification(channelId, "Syncing live telemetry...", initialMode))
 
         job?.cancel()
         job = scope.launch {
             while (isActive) {
-                val snap = SystemProbe.readSnapshot(applicationContext, mode)
-                val body = "Temp ${snap.maxTempC}°C | Bat ${snap.batteryPct} | FPS ${snap.fpsText} | CPU ${snap.littleMhz}MHz"
+                val fgPkg = SystemProbe.getForegroundPackage(applicationContext)
+                val targetMode = prefs.getAppMode(fgPkg) ?: prefs.getGlobalMode()
+                if (SystemProbe.checkRoot()) {
+                    SystemProbe.applyGovernor(targetMode, force = false)
+                }
+                val snap = SystemProbe.readSnapshot(applicationContext, targetMode, fgPkg)
+                val shortApp = fgPkg.substringAfterLast('.')
+                val body = "[$shortApp] ${snap.maxTempC}°C | ${snap.batteryPct} | FPS ${snap.fpsText} | ${snap.littleMhz}MHz"
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIF_ID, buildNotification(channelId, body, mode))
-                delay(1000L)
+                nm.notify(NOTIF_ID, buildNotification(channelId, body, targetMode))
+                delay(450L)
             }
         }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val prefs = ScenePrefs(applicationContext)
+        if (prefs.isNotifEnabled()) {
+            start(applicationContext, prefs.getGlobalMode())
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun buildNotification(channelId: String, content: String, mode: String): Notification {
@@ -52,6 +75,7 @@ class SceneMonitorService : Service() {
             .setContentTitle("SceneX • $mode")
             .setContentText(content)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setSilent(true)
             .build()
     }
