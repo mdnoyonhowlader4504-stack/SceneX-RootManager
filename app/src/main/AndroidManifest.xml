@@ -10,7 +10,7 @@
         android:allowBackup="true"
         android:label="SceneX"
         android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
         <service
             android:name=".service.SceneMonitorService"
