@@ -39,6 +39,7 @@ private fun deciCToC(raw: String): String = raw.trim().toIntOrNull()?.let { Stri
 private fun uaToMa(raw: String): String = raw.trim().toLongOrNull()?.div(1000L)?.toString() ?: "--"
 private fun uvToV(raw: String): String = raw.trim().toLongOrNull()?.let { String.format("%.2f", it / 1_000_000.0) } ?: "--"
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SceneXApp() {
     var selectedTab by remember { mutableIntStateOf(0) }

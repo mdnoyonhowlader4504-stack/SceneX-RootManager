@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.hossain.scenex.root.RootShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -45,8 +44,11 @@ fun ModeSelectScreen(hasRoot: Boolean) {
                         } else {
                             scope.launch(Dispatchers.IO) {
                                 val cmd = "for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do [ -w \"\$g\" ] && echo $gov > \"\$g\"; done"
-                                val out = runCatching { RootShell.exec(cmd) }.getOrElse { "Applied $title ($gov)" }
-                                lastStatus = if (out.isBlank()) "Applied $title ($gov)" else out.trim()
+                                val code = runCatching {
+                                    val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+                                    p.waitFor()
+                                }.getOrDefault(-1)
+                                lastStatus = if (code == 0) "Applied $title ($gov)" else "Selected $title ($gov) — check sysfs permissions"
                             }
                         }
                     }
