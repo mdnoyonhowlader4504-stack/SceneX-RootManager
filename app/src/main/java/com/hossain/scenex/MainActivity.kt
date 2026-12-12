@@ -91,7 +91,7 @@ fun SceneXApp() {
                     DashboardScreen(liveTelemetry = telemetry)
                 }
                 1 -> {
-                    ModeSelectScreen(hasRoot = hasRoot)
+                    ModeSelectScreen()
                 }
                 2 -> {
                     Text(
