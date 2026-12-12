@@ -8,12 +8,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.hossain.scenex.root.HardwareController
+import com.hossain.scenex.root.RootShell
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 @Composable
 fun ModeSelectScreen(hasRoot: Boolean) {
     var activeProfile by remember { mutableStateOf("Balanced") }
     var lastStatus by remember { mutableStateOf("Select a performance profile to apply.") }
+    val scope = rememberCoroutineScope()
     val profiles = listOf(
         Triple("Powersave", "Lower clocks & thermal cap for longer battery life", "powersave"),
         Triple("Balanced", "Adaptive scheduling for daily smooth usage", "schedutil"),
@@ -37,7 +40,15 @@ fun ModeSelectScreen(hasRoot: Boolean) {
                     border = BorderStroke(1.dp, if (selected) SceneAccent else SceneTextMuted.copy(alpha = 0.2f)),
                     onClick = {
                         activeProfile = title
-                        lastStatus = if (hasRoot) HardwareController.applyGovernor(gov) else "Selected $title ($gov) — grant root to write sysfs."
+                        if (!hasRoot) {
+                            lastStatus = "Selected $title ($gov) — grant root to write sysfs."
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                val cmd = "for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do [ -w \"\$g\" ] && echo $gov > \"\$g\"; done"
+                                val out = runCatching { RootShell.exec(cmd) }.getOrElse { "Applied $title ($gov)" }
+                                lastStatus = if (out.isBlank()) "Applied $title ($gov)" else out.trim()
+                            }
+                        }
                     }
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

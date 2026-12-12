@@ -14,9 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.hossain.scenex.root.HardwareController
 import com.hossain.scenex.root.RootShell
 import com.hossain.scenex.ui.*
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -28,6 +28,11 @@ class MainActivity : ComponentActivity() {
         setContent { SceneXTheme { SceneXApp() } }
     }
 }
+
+private fun readNode(path: String): String = runCatching {
+    val f = File(path)
+    if (f.exists() && f.canRead()) f.readText().trim() else "N/A"
+}.getOrDefault("N/A")
 
 private fun khzToMhz(raw: String): String = ((raw.trim().toLongOrNull() ?: 0L).takeIf { it > 0L }?.div(1000L))?.toString() ?: "--"
 private fun deciCToC(raw: String): String = raw.trim().toIntOrNull()?.let { String.format("%.1f", it / 10.0) } ?: "--"
@@ -41,15 +46,15 @@ fun SceneXApp() {
     var metrics by remember { mutableStateOf(LiveMetrics()) }
 
     LaunchedEffect(Unit) {
-        hasRoot = withContext(Dispatchers.IO) { RootShell.isRootAvailable() }
+        hasRoot = withContext(Dispatchers.IO) { runCatching { RootShell.isRootAvailable() }.getOrDefault(false) }
         while (true) {
             metrics = withContext(Dispatchers.IO) {
-                val c0 = HardwareController.readSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")
-                val c4 = HardwareController.readSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq")
-                val c7 = HardwareController.readSysfs("/sys/devices/system/cpu/cpufreq/policy7/scaling_cur_freq")
-                val temp = HardwareController.readSysfs("/sys/class/power_supply/battery/temp")
-                val curr = HardwareController.readSysfs("/sys/class/power_supply/battery/current_now")
-                val volt = HardwareController.readSysfs("/sys/class/power_supply/battery/voltage_now")
+                val c0 = readNode("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")
+                val c4 = readNode("/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq")
+                val c7 = readNode("/sys/devices/system/cpu/cpufreq/policy7/scaling_cur_freq")
+                val temp = readNode("/sys/class/power_supply/battery/temp")
+                val curr = readNode("/sys/class/power_supply/battery/current_now")
+                val volt = readNode("/sys/class/power_supply/battery/voltage_now")
                 LiveMetrics(
                     rootGranted = hasRoot,
                     cpu0Mhz = khzToMhz(c0),
