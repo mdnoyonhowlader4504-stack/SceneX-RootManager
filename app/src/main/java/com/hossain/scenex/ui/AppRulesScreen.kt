@@ -2,6 +2,7 @@ package com.hossain.scenex.ui
 
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +18,11 @@ import com.hossain.scenex.service.SceneMonitorService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
+data class AppEntry(
+    val label: String,
+    val pkg: String
+)
+
 @Composable
 fun AppRulesScreen(
     hasRoot: Boolean,
@@ -30,23 +36,25 @@ fun AppRulesScreen(
     var statusMsg by remember { mutableStateOf("Choose global mode or assign per-app profile.") }
     val appOverrides = remember { mutableStateMapOf<String, String>() }
 
-    val installedApps = remember {
-        val pm = context.packageManager
-        val flags = if (android.os.Build.VERSION.SDK_INT >= 33) {
-            PackageManager.ApplicationInfoFlags.of(0L)
+    val installedApps: List<AppEntry> = remember(context) {
+        val pm: PackageManager = context.packageManager
+        val rawApps: List<ApplicationInfo> = if (Build.VERSION.SDK_INT >= 33) {
+            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
         } else {
-            @Suppress("DEPRECATION") 0
+            @Suppress("DEPRECATION")
+            pm.getInstalledApplications(0)
         }
-        val list = if (android.os.Build.VERSION.SDK_INT >= 33) {
-            pm.getInstalledApplications(flags)
-        } else {
-            @Suppress("DEPRECATION") pm.getInstalledApplications(flags)
+        val filtered = ArrayList<AppEntry>()
+        for (info in rawApps) {
+            val hasLaunch = pm.getLaunchIntentForPackage(info.packageName) != null
+            val isUserApp = (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0
+            val isGame = info.packageName.contains("game", ignoreCase = true)
+            if (hasLaunch && (isUserApp || isGame)) {
+                val name = pm.getApplicationLabel(info).toString()
+                filtered.add(AppEntry(label = name, pkg = info.packageName))
+            }
         }
-        list.filter { pm.getLaunchIntentForPackage(it.packageName) != null }
-            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 || it.packageName.contains("game", true) }
-            .map { pm.getApplicationLabel(it).toString() to it.packageName }
-            .sortedBy { it.first.lowercase() }
-            .take(35)
+        filtered.sortedBy { entry -> entry.label.lowercase() }.take(35)
     }
 
     val modes = listOf("Powersave", "Basic", "Performance")
@@ -58,9 +66,14 @@ fun AppRulesScreen(
         colors = CardDefaults.cardColors(containerColor = SceneCard)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("GLOBAL & PER-APP PROFILES", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SceneTextPrimary)
             Text(
-                if (hasRoot) "Root ready: switch global or per-app modes." else "Preview mode: grant root for live governor writes.",
+                text = "GLOBAL & PER-APP PROFILES",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = SceneTextPrimary
+            )
+            Text(
+                text = if (hasRoot) "Root ready: switch global or per-app modes." else "Preview mode: grant root for live governor writes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (hasRoot) SceneAccentGreen else SceneAccentWarn
             )
@@ -71,8 +84,17 @@ fun AppRulesScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Live Notification Bar", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = SceneTextPrimary)
-                    Text("Shows Temp, Battery %, FPS & CPU in bar", style = MaterialTheme.typography.bodySmall, color = SceneTextMuted)
+                    Text(
+                        text = "Live Notification Bar",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = SceneTextPrimary
+                    )
+                    Text(
+                        text = "Shows Temp, Battery %, FPS & CPU in bar",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SceneTextMuted
+                    )
                 }
                 Switch(
                     checked = notifBarEnabled,
@@ -91,7 +113,7 @@ fun AppRulesScreen(
 
             Text("All Apps Global Mode", style = MaterialTheme.typography.labelLarge, color = SceneAccent)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                modes.forEach { m ->
+                for (m in modes) {
                     val active = globalMode == m
                     FilterChip(
                         selected = active,
@@ -99,7 +121,7 @@ fun AppRulesScreen(
                             onGlobalModeChange(m)
                             scope.launch(Dispatchers.IO) {
                                 val res = SystemProbe.applyGovernor(m)
-                                statusMsg = "All Apps → $m ($res)"
+                                statusMsg = "All Apps -> $m ($res)"
                             }
                             if (notifBarEnabled) SceneMonitorService.start(context, m)
                         },
@@ -110,10 +132,10 @@ fun AppRulesScreen(
 
             Text(statusMsg, style = MaterialTheme.typography.bodySmall, color = SceneTextPrimary)
             HorizontalDivider(color = SceneTextMuted.copy(alpha = 0.2f))
-            Text("Selected Apps Override (${appOverrides.size} set)", style = MaterialTheme.typography.labelLarge, color = SceneAccentGreen)
+            Text("Selected Apps Override (" + appOverrides.size + " set)", style = MaterialTheme.typography.labelLarge, color = SceneAccentGreen)
 
-            installedApps.forEach { (appName, pkg) ->
-                val currentOverride = appOverrides[pkg] ?: globalMode
+            for (app in installedApps) {
+                val currentOverride = appOverrides[app.pkg] ?: globalMode
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -121,19 +143,19 @@ fun AppRulesScreen(
                     border = BorderStroke(1.dp, SceneTextMuted.copy(alpha = 0.16f))
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(appName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = SceneTextPrimary)
+                        Text(app.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = SceneTextPrimary)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            modes.forEach { m ->
+                            for (m in modes) {
                                 val isSel = currentOverride == m
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = if (isSel) SceneAccent.copy(alpha = 0.2f) else SceneBg,
                                     border = BorderStroke(1.dp, if (isSel) SceneAccent else SceneTextMuted.copy(alpha = 0.25f)),
                                     onClick = {
-                                        appOverrides[pkg] = m
+                                        appOverrides[app.pkg] = m
                                         scope.launch(Dispatchers.IO) {
                                             val res = SystemProbe.applyGovernor(m)
-                                            statusMsg = "$appName → $m ($res)"
+                                            statusMsg = app.label + " -> " + m + " (" + res + ")"
                                         }
                                     }
                                 ) {

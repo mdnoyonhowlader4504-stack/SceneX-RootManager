@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.hossain.scenex.root.SystemProbe
+import com.hossain.scenex.root.TelemetrySnapshot
 import com.hossain.scenex.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -48,9 +49,10 @@ fun SceneXApp() {
 
     LaunchedEffect(globalMode) {
         while (true) {
-            metrics = withContext(Dispatchers.IO) {
+            val snap: TelemetrySnapshot = withContext(Dispatchers.IO) {
                 SystemProbe.readSnapshot(context, globalMode)
             }
+            metrics = snap
             delay(500L)
         }
     }
@@ -75,9 +77,9 @@ fun SceneXApp() {
                 1 -> AppRulesScreen(
                     hasRoot = metrics.rootGranted,
                     globalMode = globalMode,
-                    onGlobalModeChange = { globalMode = it },
+                    onGlobalModeChange = { nextMode -> globalMode = nextMode },
                     notifBarEnabled = notifBarEnabled,
-                    onNotifBarToggle = { notifBarEnabled = it }
+                    onNotifBarToggle = { enabled -> notifBarEnabled = enabled }
                 )
                 2 -> Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -87,7 +89,11 @@ fun SceneXApp() {
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("SceneX-RootManager", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = SceneAccent)
-                        Text("Developer: MD Hossain Howlader\nMade in Bangladesh\nPer-app profiles, auto sysfs probe & live notification bar", style = MaterialTheme.typography.bodyMedium, color = SceneTextPrimary)
+                        Text(
+                            text = "Developer: MD Hossain Howlader\nMade in Bangladesh\nPer-app profiles, auto sysfs probe & live notification bar",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SceneTextPrimary
+                        )
                     }
                 }
             }

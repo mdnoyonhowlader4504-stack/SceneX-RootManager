@@ -1,7 +1,10 @@
 package com.hossain.scenex.root
 
 import android.content.Context
+import android.hardware.display.DisplayManager
+import android.view.Display
 import java.io.File
+import kotlin.math.abs
 
 data class TelemetrySnapshot(
     val rootGranted: Boolean = false,
@@ -11,36 +14,46 @@ data class TelemetrySnapshot(
     val batteryPct: String = "--",
     val currentMa: String = "--",
     val fpsText: String = "--",
-    val activeGovernor: String = "schedutil",
-    val rawLog: String = ""
+    val activeGovernor: String = "Basic",
+    val rawLog: String = "Initializing..."
 )
 
 object SystemProbe {
-    private fun readFirstValid(paths: List<String>): String? {
-        for (p in paths) {
-            runCatching {
-                val f = File(p)
-                if (f.exists() && f.canRead()) {
-                    val v = f.readText().trim()
-                    if (v.isNotEmpty() && v != "0") return v
-                }
+    private fun readNode(path: String): String? {
+        return try {
+            val f = File(path)
+            if (f.exists() && f.canRead()) {
+                val txt = f.readText().trim()
+                if (txt.isNotEmpty() && txt != "0") txt else null
+            } else {
+                null
             }
+        } catch (_: Exception) {
+            null
         }
-        return null
     }
 
-    private fun readRootFile(path: String): String? = runCatching {
-        val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "[ -r \"$path\" ] && cat \"$path\""))
-        val out = proc.inputStream.bufferedReader().readText().trim()
-        proc.waitFor()
-        out.ifEmpty { null }
-    }.getOrNull()
+    private fun readAsRoot(path: String): String? {
+        return try {
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat " + path))
+            val out = p.inputStream.bufferedReader().readText().trim()
+            p.waitFor()
+            if (out.isNotEmpty() && out != "0") out else null
+        } catch (_: Exception) {
+            null
+        }
+    }
 
-    fun checkRoot(): Boolean = runCatching {
-        val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "id -u"))
-        val out = proc.inputStream.bufferedReader().readText().trim()
-        proc.waitFor() == 0 && out == "0"
-    }.getOrDefault(false)
+    fun checkRoot(): Boolean {
+        return try {
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "id -u"))
+            val out = p.inputStream.bufferedReader().readText().trim()
+            val code = p.waitFor()
+            code == 0 && out == "0"
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun applyGovernor(mode: String): String {
         val gov = when (mode.lowercase()) {
@@ -48,100 +61,95 @@ object SystemProbe {
             "performance" -> "performance"
             else -> "schedutil"
         }
-        val cmd = """
-            applied=0
-            for d in /sys/devices/system/cpu/cpufreq/policy*; do
-              [ -d "${'$'}d" ] || continue
-              avail=$(cat "${'$'}d/scaling_available_governors" 2>/dev/null)
-              target="$gov"
-              case "$gov" in
-                performance) echo "$avail" | grep -q "performance" && target="performance" || target="schedutil" ;;
-                powersave) echo "$avail" | grep -q "powersave" && target="powersave" || target="schedutil" ;;
-                *) echo "$avail" | grep -q "schedutil" && target="schedutil" || target="interactive" ;;
-              esac
-              if [ -w "${'$'}d/scaling_governor" ]; then
-                echo "$target" > "${'$'}d/scaling_governor" 2>/dev/null && applied=$((applied+1))
-              fi
-            done
-            echo "Applied $target on $applied policy cluster(s)"
-        """.trimIndent()
-        return runCatching {
-            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-            val out = proc.inputStream.bufferedReader().readText().trim()
-            proc.waitFor()
-            out.ifEmpty { "Profile $mode ($gov) sent" }
-        }.getOrElse { "Failed to apply $mode" }
+        val script = "for p in /sys/devices/system/cpu/cpufreq/policy*; do " +
+            "g=\"\$p/scaling_governor\"; " +
+            "a=\"\$p/scaling_available_governors\"; " +
+            "if [ -w \"\$g\" ]; then " +
+            "if grep -q \"$gov\" \"\$a\" 2>/dev/null; then echo \"$gov\" > \"\$g\" 2>/dev/null; " +
+            "else echo \"schedutil\" > \"\$g\" 2>/dev/null; fi; fi; done"
+        return try {
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", script))
+            val exit = proc.waitFor()
+            if (exit == 0) "Applied $mode ($gov)" else "Requested $mode ($gov)"
+        } catch (_: Exception) {
+            "Failed to write governor"
+        }
     }
 
     fun readSnapshot(context: Context, currentMode: String): TelemetrySnapshot {
-        val hasRoot = checkRoot()
-        val p0 = readFirstValid(listOf("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq"))
-            ?: if (hasRoot) readRootFile("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq") else null
+        val rootOk = checkRoot()
+        val p0 = readNode("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")
+            ?: if (rootOk) readAsRoot("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq") else null
 
-        val bigCandidates = listOf(
+        val bigPaths = listOf(
             "/sys/devices/system/cpu/cpufreq/policy6/scaling_cur_freq",
             "/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq",
             "/sys/devices/system/cpu/cpufreq/policy7/scaling_cur_freq",
             "/sys/devices/system/cpu/cpufreq/policy2/scaling_cur_freq"
         )
-        val pBig = readFirstValid(bigCandidates)
-            ?: if (hasRoot) bigCandidates.firstNotNullOfOrNull { readRootFile(it) } else null
-
-        val battCap = readFirstValid(listOf(
-            "/sys/class/power_supply/battery/capacity",
-            "/sys/class/power_supply/bms/capacity"
-        )) ?: if (hasRoot) readRootFile("/sys/class/power_supply/battery/capacity") else null
-
-        val battTempRaw = readFirstValid(listOf(
-            "/sys/class/power_supply/battery/temp",
-            "/sys/class/power_supply/bms/temp"
-        )) ?: if (hasRoot) readRootFile("/sys/class/power_supply/battery/temp") else null
-
-        val thermalRaw = battTempRaw ?: run {
-            val zones = File("/sys/class/thermal").listFiles()?.filter { it.name.startsWith("thermal_zone") } ?: emptyList()
-            zones.mapNotNull { z ->
-                runCatching {
-                    val t = File(z, "temp").readText().trim().toIntOrNull()
-                    if (t != null && t > 0) if (t > 1000) t / 100 else t else null
-                }.getOrNull()
-            }.maxOrNull()?.toString()
+        var pBig: String? = null
+        for (bp in bigPaths) {
+            val v = readNode(bp) ?: if (rootOk) readAsRoot(bp) else null
+            if (v != null) {
+                pBig = v
+                break
+            }
         }
 
-        val currRaw = readFirstValid(listOf(
-            "/sys/class/power_supply/battery/current_now",
-            "/sys/class/power_supply/bms/current_now"
-        )) ?: if (hasRoot) readRootFile("/sys/class/power_supply/battery/current_now") else null
+        val capRaw = readNode("/sys/class/power_supply/battery/capacity")
+            ?: if (rootOk) readAsRoot("/sys/class/power_supply/battery/capacity") else null
 
-        val fpsVal = readFirstValid(listOf(
-            "/sys/class/graphics/fb0/measured_fps",
-            "/sys/class/drm/card0-DSI-1/fps",
-            "/sys/devices/virtual/graphics/fb0/fps"
-        )) ?: runCatching {
-            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
-            val hz = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate
-            if (hz != null && hz > 0f) "${hz.toInt()}Hz" else null
-        }.getOrNull()
+        val battTemp = readNode("/sys/class/power_supply/battery/temp")
+            ?: if (rootOk) readAsRoot("/sys/class/power_supply/battery/temp") else null
 
-        val littleMhz = p0?.toLongOrNull()?.div(1000)?.toString() ?: "--"
-        val bigMhz = pBig?.toLongOrNull()?.div(1000)?.toString() ?: "--"
-        val tempC = thermalRaw?.toDoubleOrNull()?.let { v ->
-            val c = if (v > 200) v / 10.0 else v
+        val tempRaw = battTemp ?: run {
+            var best: Int? = null
+            val dirs = File("/sys/class/thermal").listFiles()
+            if (dirs != null) {
+                for (d in dirs) {
+                    if (d.name.startsWith("thermal_zone")) {
+                        val tv = readNode(d.absolutePath + "/temp")?.toIntOrNull()
+                        if (tv != null && tv > 0) {
+                            val norm = if (tv > 1000) tv / 100 else tv
+                            if (best == null || norm > best) best = norm
+                        }
+                    }
+                }
+            }
+            best?.toString()
+        }
+
+        val currRaw = readNode("/sys/class/power_supply/battery/current_now")
+            ?: if (rootOk) readAsRoot("/sys/class/power_supply/battery/current_now") else null
+
+        val fpsVal = readNode("/sys/class/graphics/fb0/measured_fps")
+            ?: readNode("/sys/class/drm/card0-DSI-1/fps")
+            ?: try {
+                val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                val hz = dm.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate
+                if (hz != null && hz > 0f) hz.toInt().toString() + "Hz" else null
+            } catch (_: Exception) {
+                null
+            }
+
+        val littleMhz = p0?.toLongOrNull()?.div(1000L)?.toString() ?: "--"
+        val bigMhz = pBig?.toLongOrNull()?.div(1000L)?.toString() ?: "--"
+        val tempC = tempRaw?.toDoubleOrNull()?.let { rawVal ->
+            val c = if (rawVal > 200.0) rawVal / 10.0 else rawVal
             String.format("%.1f", c)
         } ?: "--"
-        val currMa = currRaw?.toLongOrNull()?.let { kotlin.math.abs(it / 1000) }?.toString() ?: "--"
-        val battText = battCap?.let { "$it%" } ?: "--"
+        val currMa = currRaw?.toLongOrNull()?.let { abs(it / 1000L).toString() } ?: "--"
+        val battText = capRaw?.let { it + "%" } ?: "--"
 
-        val log = buildString {
-            appendLine("p0_khz : ${p0 ?: "N/A"}")
-            appendLine("pBig   : ${pBig ?: "N/A"}")
-            appendLine("temp   : ${thermalRaw ?: "N/A"}")
-            appendLine("cap    : ${battCap ?: "N/A"}")
-            appendLine("curr   : ${currRaw ?: "N/A"}")
-            append("fps    : ${fpsVal ?: "N/A"}")
-        }
+        val logText = "p0 : " + (p0 ?: "N/A") + "\n" +
+            "pBig : " + (pBig ?: "N/A") + "\n" +
+            "temp : " + (tempRaw ?: "N/A") + "\n" +
+            "cap : " + (capRaw ?: "N/A") + "\n" +
+            "curr : " + (currRaw ?: "N/A") + "\n" +
+            "fps : " + (fpsVal ?: "N/A")
 
         return TelemetrySnapshot(
-            rootGranted = hasRoot,
+            rootGranted = rootOk,
             littleMhz = littleMhz,
             bigMhz = bigMhz,
             maxTempC = tempC,
@@ -149,7 +157,7 @@ object SystemProbe {
             currentMa = currMa,
             fpsText = fpsVal ?: "--",
             activeGovernor = currentMode,
-            rawLog = log
+            rawLog = logText
         )
     }
 }
